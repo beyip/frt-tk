@@ -34,6 +34,10 @@ frt install tk                 # katalogdan (beyip/frt-packages)
 frt add beyip/frt-tk           # katalogu atlayarak doğrudan depodan
 ```
 
+Katalogdan kurulmuş hâli (yukarıdaki ekran görüntüsü `examples/sayac`):
+
+![katalogdan](docs/from-catalog.png)
+
 Projenin `frt.toml` dosyasına **`[build] static = false`** satırını ekleyin.
 Statik bağlamada libXft/libfreetype `.a` dosyaları çekilir ve `-lbz2`, `-lxcb`
 gibi aktarım bağımlılıkları eksik kalır:
