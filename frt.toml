@@ -1,0 +1,10 @@
+[package]
+name = "tk"
+version = "1.0.0"
+entry = "src/lib.frt"
+
+[build]
+csources = ["c/tk.c"]
+pkg = ["xft", "x11", "fontconfig"]
+libs = ["bz2", "xcb"]
+static = false
