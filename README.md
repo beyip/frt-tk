@@ -143,6 +143,10 @@ shape. It is a panel with the input background and a thin border:
 w.mono("  +---+\n  |   |\n  |   O\n  |  /|\\\n  |  / \\")
 ```
 
+A game that uses it, the hangman example from the frt repository:
+
+![hangman](docs/hangman.png)
+
 Layout is vertical (**pack**): widgets are stacked top to bottom using the
 window width. Inline buttons flow in a row and wrap to the next one when the
 window is too narrow. Everything is laid out again when the window is resized,
