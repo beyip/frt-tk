@@ -1,16 +1,17 @@
 use tk
 
 fn main():
-    var w := tk.window("frt tk — sayaç", 480, 340)
+    var w := tk.window("frt tk - counter", 480, 340)
     if not w.open():
-        print("pencere açılamadı (DISPLAY yok mu?)")
+        print("cannot open the window (is DISPLAY set?)")
         return
 
-    baslik := w.heading("tkinter gibi, frt ile — şğüıöç")
+    w.heading("tkinter-like, with frt")
     sayi := w.label("0")
     artir := w.button("+ 1")
-    sifirla := w.button("sıfırla")
-    ipucu := w.label("adın nedir? (yazıp Enter’a bas)")
+    sifirla := w.button("reset")
+    w.separator()
+    w.label("what is your name? (type and press Enter)")
     ad := w.entry("")
     mesaj := w.label("")
 
@@ -19,17 +20,18 @@ fn main():
         ev := w.next()
         if ev.kind == tk.CLOSE:
             stop
-        if ev.kind == tk.CLICK:
-            if ev.id == artir:
-                n += 1
-                w.set_text(sayi, "{n}")
-            elif ev.id == sifirla:
-                n = 0
-                w.set_text(sayi, "0")
-        elif ev.kind == tk.KEY and ev.key == tk.KEY_ENTER:
-            if ev.id == ad:
-                w.set_text(mesaj, "merhaba, {w.text(ad)}!")
-            elif ev.id >= 0:
-                w.set_text(mesaj, "{w.text(ev.id)}")
-
+        if w.clicked(ev, artir):
+            n += 1
+            w.set_text(sayi, "{n}")
+        elif w.clicked(ev, sifirla):
+            n = 0
+            w.set_text(sayi, "0")
+        elif w.key_pressed(ev, tk.KEY_ESCAPE):
+            stop
+        elif w.key_pressed(ev, tk.KEY_ENTER):
+            kim := w.text(ad)
+            if kim.len == 0:
+                w.set_text(mesaj, "hello!")
+            else:
+                w.set_text(mesaj, "hello, {kim}!")
     w.close()

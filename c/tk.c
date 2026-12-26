@@ -1,16 +1,335 @@
-/* tk.c - a small X11/Xft layer: one window, rectangles, text and the few
- * events a toolkit needs. Written for the frt 'tk' package; it talks to Xlib
- * and Xft directly and keeps no state on the window server beyond the window
- * itself and the off-screen pixmap used for flicker-free drawing. */
+/* tk.c - the platform layer of the frt 'tk' package: one window, rectangles,
+ * text and the few events a toolkit needs.
+ *
+ *   Linux/BSD (and macOS with XQuartz): Xlib + Xft, drawn into a pixmap
+ *   Windows: Win32 + GDI, drawn into a memory bitmap
+ *
+ * Both keep the same small interface (see tk.h); everything is double buffered
+ * and tkwin_present() copies the frame to the window. */
 #include "tk.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+
+#include <windows.h>
+
+#define MAX_COLOURS 64
+
+static HWND hwnd;
+static HDC memdc;
+static HBITMAP membmp;
+static HFONT font;
+static int win_w, win_h, win_size, line_h, dpi;
+static char typed[256];
+static int ev_key, ev_x, ev_y, ev_ctrl;
+static int pending;
+static int quit_seen;
+
+static COLORREF colours[MAX_COLOURS];
+static int colour_keys[MAX_COLOURS];
+
+static COLORREF colour(int rgb) {
+    int free_slot = -1;
+    for (int i = 0; i < MAX_COLOURS; i++) {
+        if (colour_keys[i] == rgb && rgb) return colours[i];
+        if (free_slot < 0 && !colour_keys[i]) free_slot = i;
+    }
+    if (free_slot < 0) {
+        memset(colour_keys, 0, sizeof colour_keys);
+        free_slot = 0;
+    }
+    colours[free_slot] = RGB((rgb >> 16) & 0xff, (rgb >> 8) & 0xff, rgb & 0xff);
+    colour_keys[free_slot] = rgb ? rgb : 1;
+    return colours[free_slot];
+}
+
+static void make_font(int size) {
+    if (font) DeleteObject(font);
+    int h = -MulDiv(size > 0 ? size : 11, dpi, 72);
+    font = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                       CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
+    if (!font) font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    HDC dc = memdc ? memdc : GetDC(hwnd);
+    HGDIOBJ old = SelectObject(dc, font);
+    TEXTMETRICW tm;
+    line_h = GetTextMetricsW(dc, &tm) ? (int)tm.tmHeight : 16;
+    SelectObject(dc, old);
+    if (!memdc) ReleaseDC(hwnd, dc);
+}
+
+static void make_back(int w, int h) {
+    if (memdc) {
+        DeleteDC(memdc);
+        DeleteObject(membmp);
+        memdc = NULL;
+        membmp = NULL;
+    }
+    if (w < 1 || h < 1) return;
+    HDC win = GetDC(hwnd);
+    memdc = CreateCompatibleDC(win);
+    membmp = CreateCompatibleBitmap(win, w, h);
+    ReleaseDC(hwnd, win);
+    if (!memdc || !membmp) return;
+    SelectObject(memdc, membmp);
+    SetBkMode(memdc, TRANSPARENT);
+}
+
+static int utf8_to_wide(const char *s, wchar_t *out, int cap) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, cap - 1);
+    if (n <= 0) {
+        out[0] = 0;
+        return 0;
+    }
+    out[n] = 0;
+    return n;
+}
+
+static void add_typed(WPARAM ch) {
+    wchar_t w[3] = {(wchar_t)ch, 0, 0};
+    char utf8[8] = {0};
+    WideCharToMultiByte(CP_UTF8, 0, w, 1, utf8, (int)sizeof utf8 - 1, NULL, NULL);
+    size_t have = strlen(typed);
+    if (have + strlen(utf8) < sizeof typed) snprintf(typed + have, sizeof typed - have, "%s", utf8);
+}
+
+static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+    case WM_CLOSE: quit_seen = 1; pending = TK_CLOSE; return 0;
+    case WM_DESTROY: return 0;
+    case WM_ERASEBKGND: return 1; /* painted from the memory bitmap */
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        BeginPaint(h, &ps);
+        if (memdc) BitBlt(ps.hdc, 0, 0, win_w, win_h, memdc, 0, 0, SRCCOPY);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    case WM_LBUTTONDOWN:
+        ev_x = (int)(short)LOWORD(lp);
+        ev_y = (int)(short)HIWORD(lp);
+        pending = TK_CLICK;
+        return 0;
+    case WM_SIZE:
+        if (LOWORD(lp) != win_w || HIWORD(lp) != win_h) {
+            win_w = LOWORD(lp);
+            win_h = HIWORD(lp);
+            make_back(win_w, win_h);
+            pending = TK_RESIZE;
+        }
+        return 0;
+    case WM_CHAR: {
+        typed[0] = 0;
+        ev_key = 0;
+        ev_ctrl = (GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0;
+        switch (wp) {
+        case '\r':
+        case '\n': ev_key = TK_KEY_ENTER; return 0;
+        case '\b': ev_key = TK_KEY_BACKSPACE; return 0;
+        case '\t': ev_key = TK_KEY_TAB; return 0;
+        case 27: ev_key = TK_KEY_ESCAPE; return 0;
+        default: break;
+        }
+        if (wp >= 32 && !ev_ctrl) add_typed(wp);
+        pending = TK_KEY;
+        return 0;
+    }
+    case WM_KEYDOWN: {
+        int key = 0;
+        switch (wp) {
+        case VK_LEFT: key = TK_KEY_LEFT; break;
+        case VK_RIGHT: key = TK_KEY_RIGHT; break;
+        case VK_UP: key = TK_KEY_UP; break;
+        case VK_DOWN: key = TK_KEY_DOWN; break;
+        case VK_HOME: key = TK_KEY_HOME; break;
+        case VK_END: key = TK_KEY_END; break;
+        case VK_DELETE: key = TK_KEY_DELETE; break;
+        default: break;
+        }
+        if (key) {
+            typed[0] = 0;
+            ev_key = key;
+            ev_ctrl = (GetKeyState(VK_CONTROL) & 0x8000) ? 1 : 0;
+            pending = TK_KEY;
+        }
+        return 0;
+    }
+    default: break;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+int tkwin_open(const char *title, int width, int height, int font_size) {
+    HINSTANCE inst = GetModuleHandleW(NULL);
+    WNDCLASSW wc = {0};
+    wc.lpfnWndProc = wndproc;
+    wc.hInstance = inst;
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    wc.hbrBackground = (HBRUSH)GetStockObject(BLACK_BRUSH);
+    wc.lpszClassName = L"frtTkWindow";
+    if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+        fprintf(stderr, "tk: cannot register the window class\n");
+        return 1;
+    }
+    win_w = width > 0 ? width : 480;
+    win_h = height > 0 ? height : 320;
+    win_size = font_size > 0 ? font_size : 11;
+    wchar_t wtitle[256];
+    utf8_to_wide(title && *title ? title : "tk", wtitle, 256);
+    RECT box = {0, 0, win_w, win_h};
+    AdjustWindowRectEx(&box, WS_OVERLAPPEDWINDOW, FALSE, 0);
+    hwnd = CreateWindowExW(0, L"frtTkWindow", wtitle, WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+                           box.right - box.left, box.bottom - box.top, NULL, NULL, inst, NULL);
+    if (!hwnd) {
+        fprintf(stderr, "tk: cannot create a window\n");
+        return 1;
+    }
+    dpi = 96;
+    HDC screen = GetDC(hwnd);
+    if (screen) {
+        int d = GetDeviceCaps(screen, LOGPIXELSY);
+        if (d > 0) dpi = d;
+        ReleaseDC(hwnd, screen);
+    }
+    make_back(win_w, win_h);
+    make_font(win_size);
+    typed[0] = 0;
+    pending = TK_NONE;
+    quit_seen = 0;
+    ShowWindow(hwnd, SW_SHOW);
+    UpdateWindow(hwnd);
+    return 0;
+}
+
+void tkwin_close(void) {
+    if (memdc) DeleteDC(memdc);
+    if (membmp) DeleteObject(membmp);
+    if (font) DeleteObject(font);
+    memdc = NULL;
+    membmp = NULL;
+    font = NULL;
+    if (hwnd) DestroyWindow(hwnd);
+    hwnd = NULL;
+}
+
+int tkwin_width(void) { return win_w; }
+int tkwin_height(void) { return win_h; }
+int tkwin_line_height(void) { return line_h; }
+
+static int measure(HDC dc, const wchar_t *w) {
+    SIZE s;
+    if (!GetTextExtentPoint32W(dc, w, (int)wcslen(w), &s)) return 0;
+    return (int)s.cx;
+}
+
+int tkwin_text_width(const char *s) {
+    if (!memdc || !s || !*s) return 0;
+    wchar_t w[1024];
+    utf8_to_wide(s, w, 1024);
+    HGDIOBJ old = SelectObject(memdc, font);
+    int width = measure(memdc, w);
+    SelectObject(memdc, old);
+    return width;
+}
+
+void tkwin_set_title(const char *title) {
+    if (!hwnd) return;
+    wchar_t w[256];
+    utf8_to_wide(title && *title ? title : "tk", w, 256);
+    SetWindowTextW(hwnd, w);
+}
+
+void tkwin_clear(int rgb) { tkwin_fill(0, 0, win_w, win_h, rgb); }
+
+void tkwin_fill(int x, int y, int w, int h, int rgb) {
+    if (!memdc || w <= 0 || h <= 0) return;
+    RECT r = {x, y, x + w, y + h};
+    HBRUSH b = CreateSolidBrush(colour(rgb));
+    FillRect(memdc, &r, b);
+    DeleteObject(b);
+}
+
+void tkwin_frame(int x, int y, int w, int h, int rgb) {
+    if (!memdc || w <= 0 || h <= 0) return;
+    HPEN pen = CreatePen(PS_SOLID, 1, colour(rgb));
+    HGDIOBJ old_pen = SelectObject(memdc, pen);
+    HGDIOBJ old_brush = SelectObject(memdc, GetStockObject(NULL_BRUSH));
+    Rectangle(memdc, x, y, x + w, y + h);
+    SelectObject(memdc, old_pen);
+    SelectObject(memdc, old_brush);
+    DeleteObject(pen);
+}
+
+int tkwin_text(int x, int y, const char *s, int rgb) {
+    if (!memdc || !s || !*s) return 0;
+    wchar_t w[1024];
+    utf8_to_wide(s, w, 1024);
+    HGDIOBJ old = SelectObject(memdc, font);
+    SetTextColor(memdc, colour(rgb));
+    TextOutW(memdc, x, y, w, (int)wcslen(w));
+    int width = measure(memdc, w);
+    SelectObject(memdc, old);
+    return width;
+}
+
+void tkwin_clip(int x, int y, int w, int h) {
+    if (!memdc) return;
+    HRGN r = CreateRectRgn(x, y, x + (w > 0 ? w : 0), y + (h > 0 ? h : 0));
+    SelectClipRgn(memdc, r);
+    DeleteObject(r);
+}
+
+void tkwin_unclip(void) {
+    if (!memdc) return;
+    SelectClipRgn(memdc, NULL);
+}
+
+void tkwin_present(void) {
+    if (!hwnd || !memdc) return;
+    HDC win = GetDC(hwnd);
+    if (win) {
+        BitBlt(win, 0, 0, win_w, win_h, memdc, 0, 0, SRCCOPY);
+        ReleaseDC(hwnd, win);
+    }
+}
+
+int tkwin_wait(int timeout_ms) {
+    if (!hwnd) return TK_NONE;
+    DWORD start = GetTickCount();
+    for (;;) {
+        MSG m;
+        while (PeekMessageW(&m, NULL, 0, 0, PM_REMOVE)) {
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+            if (pending != TK_NONE || quit_seen == 2) break;
+            if (m.message == WM_QUIT) return TK_CLOSE;
+        }
+        if (pending != TK_NONE) {
+            int k = pending;
+            pending = TK_NONE;
+            if (k == TK_CLOSE) quit_seen = 2;
+            return k;
+        }
+        if (timeout_ms == 0) return TK_NONE;
+        if (timeout_ms > 0 && (int)(GetTickCount() - start) >= timeout_ms) return TK_NONE;
+        MsgWaitForMultipleObjects(0, NULL, FALSE, 10, QS_ALLINPUT);
+    }
+}
+
+int tkwin_mouse_x(void) { return ev_x; }
+int tkwin_mouse_y(void) { return ev_y; }
+int tkwin_key(void) { return ev_key; }
+int tkwin_ctrl(void) { return ev_ctrl; }
+const char *tkwin_typed(void) { return typed; }
+
+#else /* ------------------------------------------------------------------ X11 */
 
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 #include <X11/keysym.h>
 #include <X11/Xft/Xft.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/select.h>
 #include <unistd.h>
 
@@ -32,8 +351,6 @@ static XIM xim;
 static XIC xic;
 static char typed[256];
 static int ev_key, ev_x, ev_y, ev_ctrl;
-static int clip_on;
-static XRectangle clip_rect;
 
 typedef struct {
     int rgb;
@@ -103,7 +420,6 @@ static void make_back(int w, int h) {
     if (w < 1 || h < 1) return;
     back = XCreatePixmap(dpy, win, (unsigned)w, (unsigned)h, (unsigned)DefaultDepth(dpy, scr));
     xdraw = XftDrawCreate(dpy, back, vis, cmap);
-    clip_on = 0;
 }
 
 int tkwin_open(const char *title, int width, int height, int font_size) {
@@ -207,18 +523,17 @@ int tkwin_text(int x, int y, const char *s, int rgb) {
 
 void tkwin_clip(int x, int y, int w, int h) {
     if (!xdraw) return;
-    clip_rect.x = (short)x;
-    clip_rect.y = (short)y;
-    clip_rect.width = (unsigned short)(w > 0 ? w : 0);
-    clip_rect.height = (unsigned short)(h > 0 ? h : 0);
-    clip_on = 1;
-    XftDrawSetClipRectangles(xdraw, 0, 0, &clip_rect, 1);
-    XSetClipRectangles(dpy, gc, 0, 0, &clip_rect, 1, Unsorted);
+    XRectangle r;
+    r.x = (short)x;
+    r.y = (short)y;
+    r.width = (unsigned short)(w > 0 ? w : 0);
+    r.height = (unsigned short)(h > 0 ? h : 0);
+    XftDrawSetClipRectangles(xdraw, 0, 0, &r, 1);
+    XSetClipRectangles(dpy, gc, 0, 0, &r, 1, Unsorted);
 }
 
 void tkwin_unclip(void) {
     if (!xdraw) return;
-    clip_on = 0;
     XftDrawSetClip(xdraw, NULL);
     XSetClipMask(dpy, gc, None);
 }
@@ -228,8 +543,6 @@ void tkwin_present(void) {
     XCopyArea(dpy, back, win, gc, 0, 0, (unsigned)win_w, (unsigned)win_h, 0, 0);
     XFlush(dpy);
 }
-
-/* ------------------------------------------------------------------ events */
 
 static int map_key(KeySym ks) {
     switch (ks) {
@@ -249,11 +562,15 @@ static int map_key(KeySym ks) {
     }
 }
 
-/* handles one X event; returns the kind the package sees (TK_NONE: ignore) */
 static int handle(XEvent *e) {
     switch (e->type) {
     case ClientMessage:
         if ((Atom)e->xclient.data.l[0] == wm_delete) return TK_CLOSE;
+        return TK_NONE;
+    case Expose:
+        /* the window was uncovered (or mapped for the first time): the frame has
+           to be copied to the window again, otherwise it stays black */
+        if (e->xexpose.count == 0) return TK_EXPOSE;
         return TK_NONE;
     case ConfigureNotify:
         if (e->xconfigure.width == win_w && e->xconfigure.height == win_h) return TK_NONE;
@@ -284,7 +601,7 @@ static int handle(XEvent *e) {
         }
         ev_key = map_key(ks);
         if (ev_key) return TK_KEY; /* Return, Tab, BackSpace and the arrows */
-        if (ev_ctrl) return TK_NONE; /* Ctrl+A and the like are not text yet */
+        if (ev_ctrl) return TK_NONE;
         if (n > 0 && (unsigned char)buf[0] >= 0x20) {
             buf[n] = 0;
             snprintf(typed, sizeof typed, "%s", buf);
@@ -304,10 +621,7 @@ int tkwin_wait(int timeout_ms) {
         while (XPending(dpy)) {
             XEvent e;
             XNextEvent(dpy, &e);
-            if (e.type == KeyPress && xic) {
-                /* keep the input method in step with the focus */
-                XSetICFocus(xic);
-            }
+            if (e.type == KeyPress && xic) XSetICFocus(xic);
             int k = handle(&e);
             if (k != TK_NONE) return k;
         }
@@ -322,7 +636,7 @@ int tkwin_wait(int timeout_ms) {
             tvp = &tv;
         }
         int rc = select(fd + 1, &set, NULL, NULL, tvp);
-        if (rc <= 0) return TK_NONE; /* timeout (or the display went away) */
+        if (rc <= 0) return TK_NONE;
     }
 }
 
@@ -331,3 +645,5 @@ int tkwin_mouse_y(void) { return ev_y; }
 int tkwin_key(void) { return ev_key; }
 int tkwin_ctrl(void) { return ev_ctrl; }
 const char *tkwin_typed(void) { return typed; }
+
+#endif

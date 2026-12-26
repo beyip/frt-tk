@@ -5,7 +5,7 @@
 #define FRT_TK_H
 
 /* event kinds */
-enum { TK_NONE, TK_CLICK, TK_KEY, TK_CLOSE, TK_RESIZE };
+enum { TK_NONE, TK_CLICK, TK_KEY, TK_CLOSE, TK_RESIZE, TK_EXPOSE };
 
 /* special keys; typed text arrives as UTF-8 instead (tkwin_typed) */
 enum {

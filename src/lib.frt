@@ -27,6 +27,7 @@ const CLICK: i32 = 1
 const KEY: i32 = 2
 const CLOSE: i32 = 3
 const RESIZE: i32 = 4
+const EXPOSE: i32 = 5
 
 # ----- special keys (the numbers match the enum in c/tk.h) -----
 const KEY_BACKSPACE: i32 = 1
@@ -46,6 +47,8 @@ const W_TITLE: u8 = 0
 const W_LABEL: u8 = 1
 const W_BUTTON: u8 = 2
 const W_ENTRY: u8 = 3
+const W_SEPARATOR: u8 = 4
+const W_SPACE: u8 = 5
 
 # ----- colours -----
 const BG = 0x1e2030
@@ -57,6 +60,7 @@ const ACCENT = 0xff8c42
 const TITLE_FG = 0xeed49f
 
 const PAD = 14
+const BTN_PAD = 18
 const GAP = 10
 const MAX_CHARS = 200
 
@@ -68,6 +72,8 @@ struct Widget:
     y: i32
     w: i32
     h: i32
+    inline: bool  # a button that shares its row with the one before it
+    color: i32    # 0: the palette colour of the kind
 
 struct Event:
     kind: i32
@@ -101,8 +107,50 @@ struct Window:
     fn add(edit self, kind: u8, text: str) -> i32:
         id := self.next_id
         self.next_id += 1
-        self.widgets.push(Widget(id: id, kind: kind, text: text, x: 0, y: 0, w: 0, h: 0))
+        self.widgets.push(Widget(id: id, kind: kind, text: text, x: 0, y: 0, w: 0, h: 0, inline: false,
+            color: 0))
         return id
+
+    # A button that sits next to the previous inline button instead of in its
+    # own row; rows wrap when they are full.
+    fn button_inline(edit self, text: str) -> i32:
+        id := self.add(W_BUTTON, text)
+        i := self.find(id)
+        if i >= 0:
+            self.widgets[i as usize].inline = true
+        return id
+
+    # A horizontal line.
+    fn separator(edit self) -> i32:
+        return self.add(W_SEPARATOR, "")
+
+    # Empty vertical space of the given height.
+    fn space(edit self, pixels: i32) -> i32:
+        id := self.add(W_SPACE, "")
+        i := self.find(id)
+        if i >= 0:
+            self.widgets[i as usize].h = pixels
+        return id
+
+    # Another colour for one widget (a red error label, a highlighted score ...).
+    fn set_color(edit self, id: i32, rgb: i32):
+        i := self.find(id)
+        if i < 0:
+            return
+        self.widgets[i as usize].color = rgb
+
+    # ----- small helpers for the event loop -----
+    fn clicked(view self, ev: Event, id: i32) -> bool:
+        return ev.kind == CLICK and ev.id == id
+
+    fn key_pressed(view self, ev: Event, key: i32) -> bool:
+        return ev.kind == KEY and ev.key == key
+
+    # the typed text of a key event ("" for other events)
+    fn typed(view self, ev: Event) -> str:
+        if ev.kind != KEY:
+            return ""
+        return ev.text
 
     # The index of a widget in this window, -1 when there is none.
     fn find(view self, id: i32) -> i32:
@@ -137,10 +185,16 @@ struct Window:
         return self.poll(-1)
 
     # The same, but waiting at most timeout_ms milliseconds (a frame tick).
+    # When the window is uncovered it is drawn again at once, so it never stays black.
     fn poll(edit self, timeout_ms: i32) -> Event:
         self.draw()
         tkwin_present()
-        return self.handle(tkwin_wait(timeout_ms))
+        var k := tkwin_wait(timeout_ms)
+        while k == TK_EXPOSE:
+            self.draw()
+            tkwin_present()
+            k = tkwin_wait(timeout_ms)
+        return self.handle(k)
 
     fn handle(edit self, kind: i32) -> Event:
         if kind == TK_CLOSE:
@@ -194,6 +248,8 @@ struct Window:
         self.width = w
         lh := tkwin_line_height()
         var y := PAD
+        var x := PAD
+        var row_h := 0
         for i in 0..self.widgets.len:
             var wh := lh + 4
             k := self.widgets[i].kind
@@ -203,44 +259,77 @@ struct Window:
                 wh = lh + 12
             elif k == W_TITLE:
                 wh = lh + 12
-            self.widgets[i].x = PAD
-            self.widgets[i].y = y
-            self.widgets[i].w = w - PAD * 2
-            self.widgets[i].h = wh
-            y += wh + GAP
+            elif k == W_SEPARATOR:
+                wh = 1
+            elif k == W_SPACE:
+                wh = self.widgets[i].h
+            var ww := w - PAD * 2
+            if k == W_BUTTON and self.widgets[i].inline:
+                ww = tkwin_text_width(self.widgets[i].text) + BTN_PAD * 2
+                if x + ww > w - PAD:
+                    y += row_h + GAP
+                    x = PAD
+                    row_h = 0
+                self.widgets[i].x = x
+                self.widgets[i].y = y
+                self.widgets[i].w = ww
+                self.widgets[i].h = wh
+                if wh > row_h:
+                    row_h = wh
+                x += ww + GAP
+            else:
+                if row_h > 0:
+                    y += row_h + GAP
+                    x = PAD
+                    row_h = 0
+                self.widgets[i].x = PAD
+                self.widgets[i].y = y
+                self.widgets[i].w = ww
+                self.widgets[i].h = wh
+                y += wh + GAP
 
     fn draw(edit self):
         self.layout()
         tkwin_clear(BG)
         for i in 0..self.widgets.len:
             w := self.widgets[i]
-            if w.kind == W_TITLE:
-                tkwin_fill(w.x, w.y + w.h - 8, w.w, 2, ACCENT)
-                tkwin_text(w.x, w.y, w.text, TITLE_FG)
-            elif w.kind == W_LABEL:
-                tkwin_text(w.x, w.y, w.text, FG)
-            elif w.kind == W_BUTTON:
-                tkwin_fill(w.x, w.y, w.w, w.h, BG_BUTTON)
-                tkwin_frame(w.x, w.y, w.w, w.h, BORDER)
-                tw := tkwin_text_width(w.text)
-                tkwin_text(w.x + (w.w - tw) / 2, w.y + (w.h - tkwin_line_height()) / 2, w.text, FG)
-            elif w.kind == W_ENTRY:
-                tkwin_fill(w.x, w.y, w.w, w.h, BG_INPUT)
-                if self.focus == w.id:
-                    tkwin_frame(w.x, w.y, w.w, w.h, ACCENT)
-                else:
+            if w.kind != W_SPACE:
+                if w.kind == W_SEPARATOR:
+                    tkwin_fill(w.x, w.y, w.w, 1, BORDER)
+                elif w.kind == W_TITLE:
+                    tkwin_fill(w.x, w.y + w.h - 8, w.w, 2, ACCENT)
+                    tkwin_text(w.x, w.y, w.text, if_color(w.color, TITLE_FG))
+                elif w.kind == W_LABEL:
+                    tkwin_text(w.x, w.y, w.text, if_color(w.color, FG))
+                elif w.kind == W_BUTTON:
+                    tkwin_fill(w.x, w.y, w.w, w.h, BG_BUTTON)
                     tkwin_frame(w.x, w.y, w.w, w.h, BORDER)
-                ty := w.y + (w.h - tkwin_line_height()) / 2
-                tkwin_clip(w.x + 4, w.y + 1, w.w - 8, w.h - 2)
-                tkwin_text(w.x + 8, ty, w.text, FG)
-                if self.focus == w.id:
-                    cx := w.x + 9 + tkwin_text_width(w.text)
-                    tkwin_fill(cx, ty + 1, 1, tkwin_line_height() - 2, ACCENT)
-                tkwin_unclip()
+                    tw := tkwin_text_width(w.text)
+                    tkwin_text(w.x + (w.w - tw) / 2, w.y + (w.h - tkwin_line_height()) / 2, w.text,
+                        if_color(w.color, FG))
+                elif w.kind == W_ENTRY:
+                    tkwin_fill(w.x, w.y, w.w, w.h, BG_INPUT)
+                    if self.focus == w.id:
+                        tkwin_frame(w.x, w.y, w.w, w.h, ACCENT)
+                    else:
+                        tkwin_frame(w.x, w.y, w.w, w.h, BORDER)
+                    ty := w.y + (w.h - tkwin_line_height()) / 2
+                    tkwin_clip(w.x + 4, w.y + 1, w.w - 8, w.h - 2)
+                    tkwin_text(w.x + 8, ty, w.text, if_color(w.color, FG))
+                    if self.focus == w.id:
+                        cx := w.x + 9 + tkwin_text_width(w.text)
+                        tkwin_fill(cx, ty + 1, 1, tkwin_line_height() - 2, ACCENT)
+                    tkwin_unclip()
         tkwin_unclip()
 
     fn close(view self):
         tkwin_close()
+
+## The widget's own colour, or the kind's colour when it has none. ##
+fn if_color(own: i32, fallback: i32) -> i32:
+    if own == 0:
+        return fallback
+    return own
 
 ## A new window with the default font size. Check open() before the loop. ##
 fn window(title: str, width: i32, height: i32) -> Window:
