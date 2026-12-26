@@ -1,7 +1,7 @@
 # frt-tk
 
 A small **tkinter-like** GUI package for [frt](https://github.com/beyip/frt):
-window, heading, label, button and text entry. It runs on X11 + Xft on
+window, heading, label, button, text entry and a monospace text block. It runs on X11 + Xft on
 Linux/BSD and on Win32 + GDI on Windows, and draws UTF-8 (Turkish characters
 included).
 
@@ -38,7 +38,7 @@ That writes this line into `frt.toml`:
 
 ```toml
 [dependencies]
-tk = { github = "beyip/frt-packages", tag = "tk-v1.2.0", subdir = "pkgs/tk" }
+tk = { github = "beyip/frt-packages", tag = "tk-v1.3.0", subdir = "pkgs/tk" }
 ```
 
 The package in the catalog is the `pkgs/tk` directory of
@@ -48,7 +48,7 @@ it straight from here:
 
 ```toml
 [dependencies]
-tk = { github = "beyip/frt-tk", tag = "tk-v1.2.0" }
+tk = { github = "beyip/frt-tk", tag = "tk-v1.3.0" }
 ```
 
 Running `frt install tk` again updates the package.
@@ -76,7 +76,7 @@ anyway). With an `frt` older than the 1.0.0 release, add the line by hand:
 static = false
 
 [dependencies]
-tk = { github = "beyip/frt-packages", tag = "tk-v1.2.0", subdir = "pkgs/tk" }
+tk = { github = "beyip/frt-packages", tag = "tk-v1.3.0", subdir = "pkgs/tk" }
 ```
 
 The package's own `[build]` section is split per platform, so the same
@@ -98,6 +98,7 @@ static = false
 | `tk.Label` | `w.label(text)` |
 | `tk.Button` | `w.button(text)` |
 | `tk.Entry` | `w.entry(initial_text)` |
+| `tk.Text` with a monospace font | `w.mono(text)` |
 | `command=function` | compare `ev.id` inside the `ev := w.next()` loop |
 | `mainloop()` | `while w.open(): ev := w.next()` |
 | `widget.config(text=...)` | `w.set_text(handle, text)` |
@@ -132,6 +133,15 @@ there is an event loop. Same result, just branched with `if`.
 | `w.separator()` | a horizontal line |
 | `w.space(pixels)` | empty vertical space |
 | `w.set_color(handle, rgb)` | another colour for one widget, e.g. a red error label |
+| `w.mono(text)` | a block of text in a monospace face; `"\n"` starts a new line |
+
+`w.mono` is the one for pictures made of characters: every line is drawn with
+the same advance, so ASCII art, tables, banners and progress bars keep their
+shape. It is a panel with the input background and a thin border:
+
+```frt
+w.mono("  +---+\n  |   |\n  |   O\n  |  /|\\\n  |  / \\")
+```
 
 Layout is vertical (**pack**): widgets are stacked top to bottom using the
 window width. Inline buttons flow in a row and wrap to the next one when the
@@ -170,7 +180,7 @@ never comes back black.
 ## Tests
 
 ```sh
-frt test            # 5 tests: UTF-8 backspace, palette, window without a display
+frt test            # 11 tests: UTF-8 backspace, palette, mono line count, widgets
 frt run             # the example in this repo: examples/counter
 ```
 
@@ -184,8 +194,9 @@ xvfb-run -a frt run examples/counter/src/main.frt
 
 - Linux/BSD: **X11** (works under XWayland on Wayland). Windows: **Win32 + GDI**
   (Windows 7 and later). macOS only through XQuartz.
-- A single window, vertical layout; no scrolling, menus, multi-line text or images.
+- A single window, vertical layout; no scrolling, menus or images.
 - Fonts: DejaVu Sans on Linux (falling back to `sans-*`), Segoe UI on Windows;
+  DejaVu Sans Mono / Consolas for `w.mono` (falling back to the main font);
   11 pt by default, the DPI scale is taken into account on Windows.
 - The package uses the compiler's per-platform `[build]` keys
   (`pkg.linux`, `libs.windows`).

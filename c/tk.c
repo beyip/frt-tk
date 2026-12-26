@@ -22,7 +22,8 @@ static HWND hwnd;
 static HDC memdc;
 static HBITMAP membmp;
 static HFONT font;
-static int win_w, win_h, win_size, line_h, dpi;
+static HFONT mono_font;
+static int win_w, win_h, win_size, line_h, mono_h, dpi;
 static char typed[256];
 static int ev_key, ev_x, ev_y, ev_ctrl;
 static int pending;
@@ -52,10 +53,22 @@ static void make_font(int size) {
     font = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
                        CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, L"Segoe UI");
     if (!font) font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    if (mono_font) DeleteObject(mono_font);
+    mono_font = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS,
+                            CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
+    if (!mono_font) mono_font = CreateFontW(h, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                            OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                                            FIXED_PITCH, L"Courier New");
+    if (!mono_font) mono_font = font;
     HDC dc = memdc ? memdc : GetDC(hwnd);
     HGDIOBJ old = SelectObject(dc, font);
     TEXTMETRICW tm;
     line_h = GetTextMetricsW(dc, &tm) ? (int)tm.tmHeight : 16;
+    mono_h = line_h;
+    if (mono_font && mono_font != font) {
+        SelectObject(dc, mono_font);
+        mono_h = GetTextMetricsW(dc, &tm) ? (int)tm.tmHeight : line_h;
+    }
     SelectObject(dc, old);
     if (!memdc) ReleaseDC(hwnd, dc);
 }
@@ -206,10 +219,12 @@ int tkwin_open(const char *title, int width, int height, int font_size) {
 void tkwin_close(void) {
     if (memdc) DeleteDC(memdc);
     if (membmp) DeleteObject(membmp);
+    if (mono_font && mono_font != font) DeleteObject(mono_font);
     if (font) DeleteObject(font);
     memdc = NULL;
     membmp = NULL;
     font = NULL;
+    mono_font = NULL;
     if (hwnd) DestroyWindow(hwnd);
     hwnd = NULL;
 }
@@ -272,6 +287,36 @@ int tkwin_text(int x, int y, const char *s, int rgb) {
     int width = measure(memdc, w);
     SelectObject(memdc, old);
     return width;
+}
+
+int tkwin_mono_line_height(void) { return mono_h > 0 ? mono_h : 16; }
+
+void tkwin_mono_text(int x, int y, const char *s, int rgb) {
+    if (!memdc || !s || !*s) return;
+    HFONT use = mono_font ? mono_font : font;
+    HGDIOBJ old_font = SelectObject(memdc, use);
+    SetTextColor(memdc, colour(rgb));
+    int lh = tkwin_mono_line_height();
+    int line = 0;
+    const char *p = s;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t n = nl ? (size_t)(nl - p) : strlen(p);
+        if (n > 0) {
+            char buf[2048];
+            wchar_t w[2048];
+            if (n < sizeof buf) {
+                memcpy(buf, p, n);
+                buf[n] = 0;
+                utf8_to_wide(buf, w, 2048);
+                TextOutW(memdc, x, y + line * lh, w, (int)wcslen(w));
+            }
+        }
+        line++;
+        if (!nl) break;
+        p = nl + 1;
+    }
+    SelectObject(memdc, old_font);
 }
 
 void tkwin_clip(int x, int y, int w, int h) {
@@ -344,6 +389,7 @@ static GC gc;
 static Pixmap back;
 static XftDraw *xdraw;
 static XftFont *font;
+static XftFont *mono;
 static int win_w, win_h, win_size;
 static int line_h;
 static Atom wm_delete;
@@ -406,6 +452,17 @@ static int make_font(int size) {
         font = XftFontOpenName(dpy, scr, name);
     }
     if (!font) return 0;
+    if (mono) {
+        XftFontClose(dpy, mono);
+        mono = NULL;
+    }
+    snprintf(name, sizeof name, "DejaVu Sans Mono:size=%d", size);
+    mono = XftFontOpenName(dpy, scr, name);
+    if (!mono) {
+        snprintf(name, sizeof name, "monospace-%d", size);
+        mono = XftFontOpenName(dpy, scr, name);
+    }
+    if (!mono) mono = font;
     line_h = font->ascent + font->descent;
     return 1;
 }
@@ -470,6 +527,7 @@ void tkwin_close(void) {
     if (xim) XCloseIM(xim);
     if (xdraw) XftDrawDestroy(xdraw);
     if (back != None) XFreePixmap(dpy, back);
+    if (mono && mono != font) XftFontClose(dpy, mono);
     if (font) XftFontClose(dpy, font);
     if (gc) XFreeGC(dpy, gc);
     if (win != None) XDestroyWindow(dpy, win);
@@ -479,6 +537,7 @@ void tkwin_close(void) {
     back = None;
     xdraw = NULL;
     font = NULL;
+    mono = NULL;
     xic = NULL;
     xim = NULL;
 }
@@ -519,6 +578,30 @@ int tkwin_text(int x, int y, const char *s, int rgb) {
     XGlyphInfo info;
     XftTextExtentsUtf8(dpy, font, (const FcChar8 *)s, (int)strlen(s), &info);
     return (int)info.xOff;
+}
+
+int tkwin_mono_line_height(void) {
+    XftFont *f = mono ? mono : font;
+    if (!f) return 16;
+    return f->ascent + f->descent;
+}
+
+void tkwin_mono_text(int x, int y, const char *s, int rgb) {
+    if (!xdraw || !s || !*s) return;
+    XftFont *f = mono ? mono : font;
+    if (!f) return;
+    XftColor *c = colour(rgb);
+    int lh = f->ascent + f->descent;
+    int line = 0;
+    const char *p = s;
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        size_t n = nl ? (size_t)(nl - p) : strlen(p);
+        if (n > 0) XftDrawStringUtf8(xdraw, c, f, x, y + line * lh + f->ascent, (const FcChar8 *)p, (int)n);
+        line++;
+        if (!nl) break;
+        p = nl + 1;
+    }
 }
 
 void tkwin_clip(int x, int y, int w, int h) {

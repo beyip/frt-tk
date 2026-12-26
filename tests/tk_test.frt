@@ -57,3 +57,16 @@ fn test_new_widgets_have_ids():
     test.assert_ne(s, sp)
     test.assert_ne(a, b)
     test.assert_ne(s, a)
+
+fn test_text_lines():
+    test.assert_eq(lib.text_lines(""), 1)
+    test.assert_eq(lib.text_lines("a"), 1)
+    test.assert_eq(lib.text_lines("a\nb"), 2)
+    test.assert_eq(lib.text_lines("a\nb\nc"), 3)
+
+fn test_mono_widget():
+    var w := lib.window("test", 100, 100)
+    m := w.mono("+-+\n| |\n+-+")
+    test.assert_eq(w.text(m), "+-+\n| |\n+-+")
+    w.set_color(m, 0x00ff00)
+    test.assert_ne(m, -1)

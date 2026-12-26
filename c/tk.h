@@ -30,6 +30,7 @@ int tkwin_width(void);
 int tkwin_height(void);
 int tkwin_line_height(void);
 int tkwin_text_width(const char *s);
+int tkwin_mono_line_height(void); /* the line height of the monospace face */
 void tkwin_set_title(const char *title);
 
 /* drawing (colours are 0xRRGGBB) */
@@ -37,6 +38,8 @@ void tkwin_clear(int rgb);
 void tkwin_fill(int x, int y, int w, int h, int rgb);
 void tkwin_frame(int x, int y, int w, int h, int rgb);
 int tkwin_text(int x, int y, const char *s, int rgb); /* y: top; returns the width */
+/* the same in a monospace face; "\n" starts a new line, so blocks of text line up */
+void tkwin_mono_text(int x, int y, const char *s, int rgb);
 void tkwin_clip(int x, int y, int w, int h);
 void tkwin_unclip(void);
 void tkwin_present(void);

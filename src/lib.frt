@@ -49,6 +49,7 @@ const W_BUTTON: u8 = 2
 const W_ENTRY: u8 = 3
 const W_SEPARATOR: u8 = 4
 const W_SPACE: u8 = 5
+const W_PRE: u8 = 6
 
 # ----- colours -----
 const BG = 0x1e2030
@@ -131,6 +132,12 @@ struct Window:
         if i >= 0:
             self.widgets[i as usize].h = pixels
         return id
+
+    # A block of text in a monospace face, drawn line by line. Rows line up with
+    # each other, so ASCII art, tables and progress bars keep their shape. A
+    # "\n" starts a new line.
+    fn mono(edit self, text: str) -> i32:
+        return self.add(W_PRE, text)
 
     # Another colour for one widget (a red error label, a highlighted score ...).
     fn set_color(edit self, id: i32, rgb: i32):
@@ -263,6 +270,8 @@ struct Window:
                 wh = 1
             elif k == W_SPACE:
                 wh = self.widgets[i].h
+            elif k == W_PRE:
+                wh = text_lines(self.widgets[i].text) * tkwin_mono_line_height() + 8
             var ww := w - PAD * 2
             if k == W_BUTTON and self.widgets[i].inline:
                 ww = tkwin_text_width(self.widgets[i].text) + BTN_PAD * 2
@@ -301,6 +310,10 @@ struct Window:
                     tkwin_text(w.x, w.y, w.text, if_color(w.color, TITLE_FG))
                 elif w.kind == W_LABEL:
                     tkwin_text(w.x, w.y, w.text, if_color(w.color, FG))
+                elif w.kind == W_PRE:
+                    tkwin_fill(w.x, w.y, w.w, w.h, BG_INPUT)
+                    tkwin_frame(w.x, w.y, w.w, w.h, BORDER)
+                    tkwin_mono_text(w.x + 8, w.y + 4, w.text, if_color(w.color, FG))
                 elif w.kind == W_BUTTON:
                     tkwin_fill(w.x, w.y, w.w, w.h, BG_BUTTON)
                     tkwin_frame(w.x, w.y, w.w, w.h, BORDER)
@@ -353,3 +366,13 @@ fn drop_last(s: str) -> str:
         last = i
         i = s.next_char(i)
     return s[0..last]
+
+## How many lines a text has ("a\nb" is 2). Used for the height of w.mono. ##
+fn text_lines(s: str) -> i32:
+    var n := 1
+    var i: usize = 0
+    while i < s.len:
+        if s.byte_at(i) == '\n':
+            n += 1
+        i += 1
+    return n
