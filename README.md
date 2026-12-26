@@ -171,13 +171,13 @@ never comes back black.
 
 ```sh
 frt test            # 5 tests: UTF-8 backspace, palette, window without a display
-frt run             # the example in this repo: examples/sayac
+frt run             # the example in this repo: examples/counter
 ```
 
 The example also opens on machines without a display:
 
 ```sh
-xvfb-run -a frt run examples/sayac/src/main.frt
+xvfb-run -a frt run examples/counter/src/main.frt
 ```
 
 ## Limits
